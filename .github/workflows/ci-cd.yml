@@ -206,6 +206,17 @@ jobs:
           export AR_mipsel_unknown_linux_musl="mipsel-openwrt-linux-musl-ar"
           export CFLAGS_mipsel_unknown_linux_musl="-march=24kc -mtune=1004kc -msoft-float -Os"
 
+          # OpenWrt GCC ships libgcc_eh.a instead of LLVM libunwind.a; map it for rustc's -lunwind.
+          mkdir -p /tmp/r3gv2-libs
+          LIBGCC_EH=$(mipsel-openwrt-linux-musl-gcc -print-file-name=libgcc_eh.a)
+          if [[ -f "$LIBGCC_EH" ]]; then
+            ln -sf "$LIBGCC_EH" /tmp/r3gv2-libs/libunwind.a
+          else
+            mipsel-openwrt-linux-musl-ar rcs /tmp/r3gv2-libs/libunwind.a
+          fi
+
+          export CARGO_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-cpu=mips32r2 -C target-feature=+crt-static -C link-self-contained=no -L /tmp/r3gv2-libs -C link-arg=-lgcc"
+
           cargo +nightly build \
             --release \
             -Z build-std=std,panic_abort \
