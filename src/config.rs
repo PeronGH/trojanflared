@@ -31,6 +31,8 @@ pub enum CliAction {
     Run(Config),
     /// Print help text and exit with code 0.
     Help,
+    /// Print version string and exit with code 0.
+    Version,
 }
 
 /// Concise CLI usage help text.
@@ -40,6 +42,7 @@ Usage: trojanflared --token <TOKEN> --password <PASSWORD>
 Options:
   --token <TOKEN>        Cloudflare Tunnel connector token
   --password <PASSWORD>  Trojan password
+  -V, --version          Show version
   -h, --help             Show this help message";
 
 impl Config {
@@ -59,6 +62,7 @@ impl Config {
         while let Some(arg) = iter.next() {
             match arg.as_str() {
                 "-h" | "--help" => return Ok(CliAction::Help),
+                "-V" | "--version" => return Ok(CliAction::Version),
                 "--token" => token = Some(next_value(&mut iter, "--token")?),
                 "--password" => password = Some(next_value(&mut iter, "--password")?),
                 other => bail!("unknown argument: {other}\n\n{USAGE}"),
@@ -104,8 +108,18 @@ mod tests {
     }
 
     #[test]
-    fn help_flag_returns_help_action() {
-        let action = Config::parse(["--help".to_string()]).unwrap();
-        assert!(matches!(action, CliAction::Help));
+    fn help_and_version_flags_return_expected_actions() {
+        assert!(matches!(
+            Config::parse(["--help".to_string()]).unwrap(),
+            CliAction::Help
+        ));
+        assert!(matches!(
+            Config::parse(["--version".to_string()]).unwrap(),
+            CliAction::Version
+        ));
+        assert!(matches!(
+            Config::parse(["-V".to_string()]).unwrap(),
+            CliAction::Version
+        ));
     }
 }

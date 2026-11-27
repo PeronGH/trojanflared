@@ -16,6 +16,11 @@ use tracing_subscriber::EnvFilter;
 use crate::config::{CliAction, Config, USAGE};
 use crate::proxy::{FallbackHttpOrigin, TrojanWsOrigin};
 
+const VERSION: &str = match option_env!("TROJANFLARED_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     init_tracing();
@@ -23,6 +28,10 @@ async fn main() -> Result<()> {
     let config = match Config::from_args()? {
         CliAction::Help => {
             println!("{USAGE}");
+            return Ok(());
+        }
+        CliAction::Version => {
+            println!("trojanflared {VERSION}");
             return Ok(());
         }
         CliAction::Run(config) => config,

@@ -1,0 +1,258 @@
+name: CI / CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  OPENWRT_RELEASE: "25.12.6"
+  OPENWRT_SDK_NAME: "openwrt-sdk-25.12.6-ramips-mt7621_gcc-14.3.0_musl.Linux-x86_64"
+
+jobs:
+  ci:
+    name: Check & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Unit tests
+        run: cargo test --locked
+
+  version:
+    name: Compute Next Version
+    needs: ci
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+      tag: ${{ steps.bump.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Auto-increment patch version from git tags
+        id: bump
+        shell: bash
+        run: |
+          set -euo pipefail
+          base_version=$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)"/\1/p' Cargo.toml | head -n1)
+          latest_tag=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1 || true)
+
+          if [[ -z "$latest_tag" ]]; then
+            next_version="$base_version"
+          else
+            latest_ver="${latest_tag#v}"
+            highest=$(printf '%s\n%s\n' "$base_version" "$latest_ver" | sort -V | tail -n1)
+            if [[ "$highest" != "$latest_ver" ]]; then
+              next_version="$base_version"
+            else
+              IFS='.' read -r major minor patch <<< "$latest_ver"
+              next_version="${major}.${minor}.$((patch + 1))"
+            fi
+          fi
+
+          echo "version=${next_version}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${next_version}" >> "$GITHUB_OUTPUT"
+          echo "Next release version: v${next_version}"
+
+  build:
+    name: Build ${{ matrix.artifact }}
+    needs: version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - artifact: trojanflared-linux-amd64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            toolchain: stable
+            ext: ""
+            musl: true
+
+          - artifact: trojanflared-linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            toolchain: stable
+            ext: ""
+            musl: true
+
+          - artifact: trojanflared-linux-mipsel-r3gv2
+            os: ubuntu-latest
+            target: mipsel-unknown-linux-musl
+            toolchain: nightly
+            ext: ""
+            r3gv2: true
+
+          - artifact: trojanflared-darwin-amd64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            toolchain: stable
+            ext: ""
+
+          - artifact: trojanflared-darwin-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            toolchain: stable
+            ext: ""
+
+          - artifact: trojanflared-windows-amd64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            toolchain: stable
+            ext: ".exe"
+
+          - artifact: trojanflared-windows-arm64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            toolchain: stable
+            ext: ".exe"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (${{ matrix.toolchain }})
+        if: ${{ !matrix.r3gv2 }}
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          targets: ${{ matrix.target }}
+
+      - name: Install Rust Nightly + rust-src (R3Gv2 Tier 3)
+        if: ${{ matrix.r3gv2 }}
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.artifact }}-${{ matrix.target }}
+
+      - name: Install musl-tools
+        if: ${{ matrix.musl }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Cache OpenWrt MT7621 SDK
+        if: ${{ matrix.r3gv2 }}
+        id: sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/openwrt-sdk
+          key: openwrt-sdk-${{ env.OPENWRT_SDK_NAME }}
+
+      - name: Download OpenWrt MT7621 soft-float musl SDK
+        if: ${{ matrix.r3gv2 && steps.sdk-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y zstd
+          mkdir -p /tmp/openwrt-sdk
+          curl -fsSL "https://downloads.openwrt.org/releases/${OPENWRT_RELEASE}/targets/ramips/mt7621/${OPENWRT_SDK_NAME}.tar.zst" \
+            | tar --zstd -x --strip-components=1 -C /tmp/openwrt-sdk
+
+      - name: Build release binary (standard targets)
+        if: ${{ !matrix.r3gv2 }}
+        shell: bash
+        env:
+          TROJANFLARED_VERSION: ${{ needs.version.outputs.version }}
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target "${{ matrix.target }}"
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/trojanflared${{ matrix.ext }}" "dist/${{ matrix.artifact }}${{ matrix.ext }}"
+          ls -lh "dist/${{ matrix.artifact }}${{ matrix.ext }}"
+
+      - name: Build R3Gv2 optimized binary (MT7621A MIPS32r2 soft-float static musl)
+        if: ${{ matrix.r3gv2 }}
+        shell: bash
+        env:
+          TROJANFLARED_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          TOOLCHAIN_BIN=$(ls -d /tmp/openwrt-sdk/staging_dir/toolchain-*/bin | head -n1)
+          export PATH="${TOOLCHAIN_BIN}:${PATH}"
+          export STAGING_DIR="/tmp/openwrt-sdk/staging_dir"
+          export CARGO_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_LINKER="mipsel-openwrt-linux-musl-gcc"
+          export CC_mipsel_unknown_linux_musl="mipsel-openwrt-linux-musl-gcc"
+          export AR_mipsel_unknown_linux_musl="mipsel-openwrt-linux-musl-ar"
+          export CFLAGS_mipsel_unknown_linux_musl="-march=24kc -mtune=1004kc -msoft-float -Os"
+
+          cargo +nightly build \
+            --release \
+            -Z build-std=std,panic_abort \
+            --target mipsel-unknown-linux-musl
+
+          mkdir -p dist
+          OUT="dist/${{ matrix.artifact }}"
+          cp target/mipsel-unknown-linux-musl/release/trojanflared "$OUT"
+          ls -lh "$OUT"
+          file "$OUT" | tee /tmp/r3gv2-file.txt
+          grep -q "MIPS32 rel2" /tmp/r3gv2-file.txt
+          grep -q "statically linked" /tmp/r3gv2-file.txt
+          mipsel-openwrt-linux-musl-readelf -A "$OUT" | tee /tmp/r3gv2-abi.txt
+          grep -qi "Soft float" /tmp/r3gv2-abi.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}${{ matrix.ext }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: release-assets
+        run: |
+          sha256sum trojanflared-* > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Create tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          gh release create "$TAG" release-assets/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "$TAG" \
+            --generate-notes
