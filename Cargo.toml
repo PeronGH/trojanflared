@@ -23,3 +23,8 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# All tunnel traffic passes through ring's ChaCha20-Poly1305; on targets without
+# assembly (MIPS) the portable fallback is the throughput bottleneck.
+[profile.release.package.ring]
+opt-level = 3

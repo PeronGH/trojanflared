@@ -204,7 +204,7 @@ jobs:
           export CARGO_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_LINKER="mipsel-openwrt-linux-musl-gcc"
           export CC_mipsel_unknown_linux_musl="mipsel-openwrt-linux-musl-gcc"
           export AR_mipsel_unknown_linux_musl="mipsel-openwrt-linux-musl-ar"
-          export CFLAGS_mipsel_unknown_linux_musl="-march=24kc -mtune=1004kc -msoft-float -Os"
+          export CFLAGS_mipsel_unknown_linux_musl="-march=24kc -mtune=1004kc -msoft-float"
 
           # OpenWrt GCC ships libgcc_eh.a instead of LLVM libunwind.a; map it for rustc's -lunwind.
           mkdir -p /tmp/r3gv2-libs
