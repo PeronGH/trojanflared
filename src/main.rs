@@ -29,10 +29,7 @@ async fn main() -> Result<()> {
     };
 
     tls::install_default_provider()?;
-    tracing::info!(
-        ws_path = %config.ws_path,
-        "installed rustls CryptoProvider (TLS13_CHACHA20_POLY1305_SHA256 + X25519)"
-    );
+    tracing::info!("installed rustls CryptoProvider (TLS13_CHACHA20_POLY1305_SHA256 + X25519)");
 
     let named_tunnel =
         NamedTunnel::from_token(&config.token).context("failed to parse tunnel connector token")?;
@@ -56,8 +53,8 @@ async fn main() -> Result<()> {
         ..EdgeOptions::default()
     };
 
-    let origin = Origin::http(FallbackHttpOrigin)
-        .with_websocket(TrojanWsOrigin::new(config.ws_path, config.password_hash));
+    let origin =
+        Origin::http(FallbackHttpOrigin).with_websocket(TrojanWsOrigin::new(config.password_hash));
 
     let connector = EdgeConnector::new(options);
     connector

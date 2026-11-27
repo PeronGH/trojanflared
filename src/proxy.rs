@@ -1,6 +1,5 @@
 //! In-process `libcfd` origins and Trojan-over-WebSocket TCP relay.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -50,33 +49,22 @@ impl HttpOrigin for FallbackHttpOrigin {
     }
 }
 
-/// WebSocket origin that verifies the path, completes the 101 handshake in-process,
-/// authenticates Trojan `CONNECT` frames, and relays directly to the target TCP endpoint.
+/// WebSocket origin that completes the 101 handshake in-process, authenticates
+/// Trojan `CONNECT` frames, and relays directly to the target TCP endpoint.
 #[derive(Clone)]
 pub struct TrojanWsOrigin {
-    ws_path: Arc<str>,
     password_hash: [u8; HASH_LEN],
 }
 
 impl TrojanWsOrigin {
     /// Creates a new Trojan WebSocket origin handler.
-    pub fn new(ws_path: String, password_hash: [u8; HASH_LEN]) -> Self {
-        Self {
-            ws_path: Arc::from(ws_path),
-            password_hash,
-        }
+    pub fn new(password_hash: [u8; HASH_LEN]) -> Self {
+        Self { password_hash }
     }
 }
 
 impl StreamOrigin<WebSocketResponder> for TrojanWsOrigin {
     fn connect(&self, request: Request, respond: WebSocketResponder) {
-        let path = request.uri.path();
-        if path != self.ws_path.as_ref() {
-            tracing::debug!(path, expected = %self.ws_path, "rejecting websocket request on unexpected path");
-            respond.fail("not found");
-            return;
-        }
-
         let Some(key) = request
             .headers
             .get("sec-websocket-key")
