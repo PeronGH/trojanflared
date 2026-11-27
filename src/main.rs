@@ -13,14 +13,14 @@ use libcfd::{
 };
 use tracing_subscriber::EnvFilter;
 
-use crate::config::{CliAction, Config, TunnelAuth, USAGE};
+use crate::config::{CliAction, Config, USAGE};
 use crate::proxy::{FallbackHttpOrigin, TrojanWsOrigin};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     init_tracing();
 
-    let config = match Config::from_env_and_args()? {
+    let config = match Config::from_args()? {
         CliAction::Help => {
             println!("{USAGE}");
             return Ok(());
@@ -34,15 +34,8 @@ async fn main() -> Result<()> {
         "installed rustls CryptoProvider (TLS13_CHACHA20_POLY1305_SHA256 + X25519)"
     );
 
-    let named_tunnel = match &config.tunnel_auth {
-        TunnelAuth::CredentialsFile(path) => NamedTunnel::from_credentials_file(path)
-            .with_context(|| {
-                format!("failed to load tunnel credentials from {}", path.display())
-            })?,
-        TunnelAuth::Token(token) => {
-            NamedTunnel::from_token(token).context("failed to parse tunnel connector token")?
-        }
-    };
+    let named_tunnel =
+        NamedTunnel::from_token(&config.token).context("failed to parse tunnel connector token")?;
     tracing::info!(
         tunnel_id = %named_tunnel.tunnel_identifier,
         "loaded Cloudflare Named Tunnel credentials"
@@ -50,8 +43,6 @@ async fn main() -> Result<()> {
 
     let options = EdgeOptions {
         transport: Transport::H2,
-        region: config.region,
-        edge_ip_version: config.edge_ip_version,
         on_connected: Some(Arc::new(|| {
             tracing::info!("registered H2 tunnel connection with Cloudflare edge");
         })),
