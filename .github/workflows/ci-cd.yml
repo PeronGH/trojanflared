@@ -215,11 +215,14 @@ jobs:
             mipsel-openwrt-linux-musl-ar rcs /tmp/r3gv2-libs/libunwind.a
           fi
 
-          export CARGO_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-cpu=mips32r2 -C target-feature=+crt-static -C link-self-contained=no -L /tmp/r3gv2-libs -C link-arg=-lgcc"
+          # Size: immediate-abort drops panic messages and their formatting code, and
+          # location-detail=none drops the file/line strings behind them.
+          export CARGO_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-cpu=mips32r2 -C target-feature=+crt-static -C link-self-contained=no -L /tmp/r3gv2-libs -C link-arg=-lgcc -Zlocation-detail=none -Zunstable-options -Cpanic=immediate-abort"
 
           cargo +nightly build \
             --release \
             -Z build-std=std,panic_abort \
+            -Z build-std-features=optimize_for_size \
             --target mipsel-unknown-linux-musl
 
           mkdir -p dist
