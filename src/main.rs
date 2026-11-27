@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use libcfd::{
     EdgeConnector, EdgeOptions, NamedTunnel, Origin, RemoteConfiguration, Transport, Tunnel,
 };
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::LevelFilter;
 
 use crate::config::{CliAction, Config, USAGE};
 use crate::proxy::{FallbackHttpOrigin, TrojanWsOrigin};
@@ -76,9 +76,12 @@ async fn main() -> Result<()> {
 }
 
 fn init_tracing() {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let level = std::env::var("RUST_LOG")
+        .ok()
+        .and_then(|value| value.parse::<LevelFilter>().ok())
+        .unwrap_or(LevelFilter::INFO);
     tracing_subscriber::fmt()
-        .with_env_filter(filter)
+        .with_max_level(level)
         .with_target(true)
         .init();
 }

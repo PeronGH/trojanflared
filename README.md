@@ -20,7 +20,7 @@ Options:
   -h, --help             Show this help message
 ```
 
-Set `RUST_LOG` to control logging verbosity (default: `info`). Use `RUST_LOG=info,rustls=debug` to inspect the negotiated TLS cipher suite.
+Set `RUST_LOG` to a single level (`error`, `warn`, `info`, `debug`, `trace`, or `off`; default: `info`). Use `RUST_LOG=debug` to inspect the negotiated TLS cipher suite.
 
 ## Minimal Example
 
