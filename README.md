@@ -2,7 +2,7 @@
 
 A single-binary Rust [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) client with a built-in **Trojan-over-WebSocket** TCP proxy, designed for resource-constrained OpenWrt routers (such as the Xiaomi R3Gv2 / MT7621A with 128 MB RAM and 16 MB flash).
 
-It embeds [`libcfd`](https://github.com/apersomany/libcfd) over a single HTTP/2 edge connection with `rustls` locked to `TLS13_CHACHA20_POLY1305_SHA256` and `X25519`, and terminates WebSocket framing and Trojan SHA-224 authentication in-process without loopback proxying (~2.6 MiB static binary, ~3–5 MiB RSS).
+It embeds [`libcfd`](https://github.com/apersomany/libcfd) over a single HTTP/2 edge connection with `rustls` locked to `TLS13_CHACHA20_POLY1305_SHA256` and `X25519`, and terminates WebSocket framing and Trojan SHA-224 authentication in-process, relaying directly between the edge stream and the target TCP socket without loopback proxying (~1.9 MiB static binary on the R3Gv2, ~3–5 MiB RSS).
 
 ## Usage
 
@@ -20,7 +20,7 @@ Options:
   -h, --help             Show this help message
 ```
 
-Set `RUST_LOG` to a single level (`error`, `warn`, `info`, `debug`, `trace`, or `off`; default: `info`). Use `RUST_LOG=debug` to inspect the negotiated TLS cipher suite.
+Set `RUST_LOG` to a single level (`error`, `warn`, `info`, `debug`, `trace`, or `off`; default: `info`). Use `RUST_LOG=debug` to inspect the negotiated TLS cipher suite. The R3Gv2 build is size-optimized to abort on panic without printing a message.
 
 ## Minimal Example
 
