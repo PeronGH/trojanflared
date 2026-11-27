@@ -1,7 +1,9 @@
 //! Single-binary Cloudflare Tunnel + Trojan-over-WebSocket proxy for constrained OpenWrt routers.
 
 mod config;
+mod frame;
 mod proxy;
+mod session;
 mod tls;
 mod trojan;
 
