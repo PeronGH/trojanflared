@@ -10,8 +10,8 @@ use crate::trojan::{HASH_LEN, hash_password};
 /// Application configuration for `trojanflared`.
 #[derive(Clone)]
 pub struct Config {
-    /// Cloudflare Named Tunnel dashboard connector token.
-    pub token: String,
+    /// Cloudflare Named Tunnel dashboard connector token; `None` requests a quick tunnel.
+    pub token: Option<String>,
     /// Precomputed 56-byte lowercase hex SHA-224 hash of the Trojan password.
     pub password_hash: [u8; HASH_LEN],
     /// Edge IP family restriction (`"4"` or `"6"`); `None` races both families.
@@ -40,11 +40,12 @@ pub enum CliAction {
 
 /// Concise CLI usage help text.
 pub const USAGE: &str = "\
-Usage: trojanflared --token <TOKEN> --password <PASSWORD> [--edge-ip-version <VERSION>]
+Usage: trojanflared --password <PASSWORD> [--token <TOKEN>] [--edge-ip-version <VERSION>]
 
 Options:
-  --token <TOKEN>              Cloudflare Tunnel connector token
   --password <PASSWORD>        Trojan password
+  --token <TOKEN>              Cloudflare Tunnel connector token; without it, a temporary
+                               trycloudflare.com tunnel is created and its hostname printed
   --edge-ip-version <VERSION>  Edge IP family: auto (race IPv6 and IPv4), 4, or 6 [default: auto]
   -V, --version                Show version
   -h, --help                   Show this help message";
@@ -81,7 +82,6 @@ impl Config {
             }
         }
 
-        let token = token.with_context(|| format!("missing --token\n\n{USAGE}"))?;
         let password = password.with_context(|| format!("missing --password\n\n{USAGE}"))?;
 
         Ok(CliAction::Run(Self {
@@ -113,7 +113,7 @@ mod tests {
         let CliAction::Run(cfg) = action else {
             panic!("expected Run action");
         };
-        assert_eq!(cfg.token, "secret-token");
+        assert_eq!(cfg.token.as_deref(), Some("secret-token"));
         assert_eq!(cfg.password_hash, hash_password("my-pass"));
         let debug = format!("{cfg:?}");
         assert!(!debug.contains("secret-token"));
@@ -121,7 +121,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_edge_ip_version_and_rejects_unknown_values() {
+    fn parses_optional_token_and_edge_ip_version() {
         let parse = |version: &str| {
             let args = [
                 "--token",
@@ -137,6 +137,12 @@ mod tests {
             CliAction::Run(config) => config.edge_ip_version,
             _ => panic!("expected Run action"),
         };
+        let without_token = Config::parse(["--password", "p"].map(String::from)).unwrap();
+        assert!(matches!(
+            without_token,
+            CliAction::Run(Config { token: None, .. })
+        ));
+
         assert_eq!(version(parse("auto").unwrap()), None);
         assert_eq!(version(parse("4").unwrap()), Some("4".to_string()));
         assert_eq!(version(parse("6").unwrap()), Some("6".to_string()));

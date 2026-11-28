@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use libcfd::{
-    EdgeConnector, EdgeOptions, NamedTunnel, Origin, RemoteConfiguration, Transport, Tunnel,
+    EdgeConnector, EdgeOptions, NamedTunnel, Origin, QuickTunnelOptions, RemoteConfiguration,
+    Transport, Tunnel, create_quick_tunnel,
 };
 use tracing_subscriber::filter::LevelFilter;
 
@@ -44,12 +45,26 @@ async fn main() -> Result<()> {
     tls::install_default_provider()?;
     tracing::info!("installed rustls CryptoProvider (TLS13_CHACHA20_POLY1305_SHA256 + X25519)");
 
-    let named_tunnel =
-        NamedTunnel::from_token(&config.token).context("failed to parse tunnel connector token")?;
-    tracing::info!(
-        tunnel_id = %named_tunnel.tunnel_identifier,
-        "loaded Cloudflare Named Tunnel credentials"
-    );
+    let tunnel = match &config.token {
+        Some(token) => {
+            let named_tunnel =
+                NamedTunnel::from_token(token).context("failed to parse tunnel connector token")?;
+            tracing::info!(
+                tunnel_id = %named_tunnel.tunnel_identifier,
+                "loaded Cloudflare Named Tunnel credentials"
+            );
+            Tunnel::named(named_tunnel)
+        }
+        None => {
+            let quick_tunnel = create_quick_tunnel(&QuickTunnelOptions::default())
+                .await
+                .context("failed to create quick tunnel")?;
+            tracing::info!(hostname = %quick_tunnel.hostname, "created quick tunnel");
+            // Stdout carries only this line, so scripts can read the hostname from it.
+            println!("{}", quick_tunnel.hostname);
+            Tunnel::quick(quick_tunnel)
+        }
+    };
 
     let options = EdgeOptions {
         transport: Transport::H2,
@@ -72,7 +87,7 @@ async fn main() -> Result<()> {
 
     let connector = EdgeConnector::new(options);
     connector
-        .run(Tunnel::named(named_tunnel), origin, shutdown_signal())
+        .run(tunnel, origin, shutdown_signal())
         .await
         .context("tunnel connector exited with error")?;
 
@@ -88,6 +103,7 @@ fn init_tracing() {
     tracing_subscriber::fmt()
         .with_max_level(level)
         .with_target(true)
+        .with_writer(std::io::stderr)
         .init();
 }
 
