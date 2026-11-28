@@ -1,4 +1,4 @@
-//! Poll-driven Trojan-over-WebSocket session relaying straight to the target TCP socket.
+//! Poll-driven Trojan-over-WebSocket session relaying straight to its upstream target.
 //!
 //! The edge pump writes raw client WebSocket bytes into the session and reads raw server
 //! WebSocket bytes out of it, so frames are decoded and encoded in place without an
@@ -10,18 +10,16 @@ use std::pin::Pin;
 use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 
-use tokio::io::{AsyncRead as _, AsyncWrite as _, ReadBuf};
-use tokio::net::TcpStream;
 use tokio::time::{Instant, Sleep};
 
 use crate::frame::{
     FIN, FrameDecoder, MAX_CONTROL_PAYLOAD, OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, invalid,
     push_unmasked,
 };
-use crate::trojan::{HASH_LEN, MAX_HEADER_LEN, ParseStatus, TargetAddr, parse_request};
+use crate::trojan::{HASH_LEN, MAX_HEADER_LEN, ParseStatus, parse_request};
+use crate::upstream::Upstream;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
-const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Unmasked client bytes buffered for the target before the edge is backpressured.
@@ -31,15 +29,15 @@ const MAX_CONTROL_BACKLOG: usize = 1024;
 /// Space reserved in front of relayed data for a 16-bit-length frame header.
 const DATA_HEADER_LEN: usize = 4;
 
-type DialFuture = Pin<Box<dyn Future<Output = io::Result<TcpStream>> + Send>>;
+type DialFuture = Pin<Box<dyn Future<Output = io::Result<Upstream>> + Send>>;
 
 enum Phase {
     /// Accumulating the Trojan request header.
     Handshake(Vec<u8>),
     Dialing(DialFuture),
-    Relay(TcpStream),
+    Relay(Upstream),
     /// The client is gone; buffered bytes are flushed to the target before closing.
-    Finishing(TcpStream),
+    Finishing(Upstream),
     Closed,
 }
 
@@ -114,11 +112,11 @@ impl TrojanSession {
     /// flush what the client already sent.
     fn finish(&mut self) {
         self.phase = match std::mem::replace(&mut self.phase, Phase::Closed) {
-            Phase::Relay(tcp) => {
+            Phase::Relay(upstream) => {
                 self.deadline.as_mut().reset(Instant::now() + DRAIN_TIMEOUT);
-                Phase::Finishing(tcp)
+                Phase::Finishing(upstream)
             }
-            Phase::Finishing(tcp) => Phase::Finishing(tcp),
+            Phase::Finishing(upstream) => Phase::Finishing(upstream),
             _ => Phase::Closed,
         };
         self.queue_close();
@@ -130,11 +128,8 @@ impl TrojanSession {
             return Poll::Ready(());
         };
         match ready!(dial.as_mut().poll(cx)) {
-            Ok(tcp) => {
-                if let Err(error) = tcp.set_nodelay(true) {
-                    tracing::debug!(%error, "failed to enable TCP_NODELAY");
-                }
-                self.phase = Phase::Relay(tcp);
+            Ok(upstream) => {
+                self.phase = Phase::Relay(upstream);
                 self.wake();
             }
             Err(error) => self.fail(&error),
@@ -143,15 +138,10 @@ impl TrojanSession {
     }
 
     fn poll_flush_pending(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let Phase::Relay(tcp) = &mut self.phase else {
+        let Phase::Relay(upstream) = &mut self.phase else {
             return Poll::Ready(Ok(()));
         };
-        let result = ready!(poll_write_all(
-            tcp,
-            cx,
-            &mut self.pending,
-            &mut self.pending_pos
-        ));
+        let result = ready!(upstream.poll_send(cx, &mut self.pending, &mut self.pending_pos));
         if let Err(error) = &result {
             self.fail(error);
         }
@@ -159,16 +149,16 @@ impl TrojanSession {
     }
 
     fn poll_finish(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        let Phase::Finishing(tcp) = &mut self.phase else {
+        let Phase::Finishing(upstream) = &mut self.phase else {
             return Poll::Ready(());
         };
-        let flushed = match poll_write_all(tcp, cx, &mut self.pending, &mut self.pending_pos) {
-            Poll::Ready(Ok(())) => Pin::new(tcp).poll_shutdown(cx),
+        let flushed = match upstream.poll_send(cx, &mut self.pending, &mut self.pending_pos) {
+            Poll::Ready(Ok(())) => upstream.poll_shutdown(cx),
             other => other,
         };
         match flushed {
             Poll::Pending if self.deadline.as_mut().poll(cx).is_pending() => return Poll::Pending,
-            Poll::Ready(Err(error)) => tracing::debug!(%error, "target TCP half-close error"),
+            Poll::Ready(Err(error)) => tracing::debug!(%error, "target half-close error"),
             _ => {}
         }
         self.phase = Phase::Closed;
@@ -180,14 +170,13 @@ impl TrojanSession {
     /// length. Zero means nothing was framed in place: the target reached EOF or the frame
     /// was queued in `outbound`.
     fn poll_target(&mut self, cx: &mut Context<'_>, buffer: &mut [u8]) -> Poll<io::Result<usize>> {
-        let Phase::Relay(tcp) = &mut self.phase else {
+        let Phase::Relay(upstream) = &mut self.phase else {
             return Poll::Ready(Ok(0));
         };
         if buffer.len() <= DATA_HEADER_LEN {
             let mut small = [0u8; MAX_CONTROL_PAYLOAD];
-            let mut read = ReadBuf::new(&mut small);
-            ready!(Pin::new(tcp).poll_read(cx, &mut read))?;
-            let data = read.filled();
+            let n = ready!(upstream.poll_recv(cx, &mut small))?;
+            let data = &small[..n];
             if data.is_empty() {
                 self.target_eof = true;
                 self.queue_close();
@@ -200,9 +189,7 @@ impl TrojanSession {
         }
 
         let limit = buffer.len().min(DATA_HEADER_LEN + usize::from(u16::MAX));
-        let mut read = ReadBuf::new(&mut buffer[DATA_HEADER_LEN..limit]);
-        ready!(Pin::new(tcp).poll_read(cx, &mut read))?;
-        let n = read.filled().len();
+        let n = ready!(upstream.poll_recv(cx, &mut buffer[DATA_HEADER_LEN..limit]))?;
         if n == 0 {
             self.target_eof = true;
             self.queue_close();
@@ -285,7 +272,7 @@ impl TrojanSession {
                             "dialing target"
                         );
                         self.pending.extend_from_slice(&request.initial_payload);
-                        self.phase = Phase::Dialing(Box::pin(dial(request.target)));
+                        self.phase = Phase::Dialing(Box::pin(Upstream::connect(request.target)));
                         self.wake();
                     }
                     Ok(ParseStatus::Incomplete) if header.len() >= MAX_HEADER_LEN => {
@@ -418,38 +405,6 @@ impl futures_io::AsyncWrite for TrojanSession {
         }
         Poll::Ready(Ok(()))
     }
-}
-
-async fn dial(target: TargetAddr) -> io::Result<TcpStream> {
-    let connect = async {
-        match &target {
-            TargetAddr::Ip(addr) => TcpStream::connect(addr).await,
-            TargetAddr::Domain(host, port) => TcpStream::connect((host.as_str(), *port)).await,
-        }
-    };
-    let connected = match tokio::time::timeout(DIAL_TIMEOUT, connect).await {
-        Ok(connected) => connected,
-        Err(elapsed) => Err(elapsed.into()),
-    };
-    connected
-        .map_err(|error| io::Error::new(error.kind(), format!("failed to dial {target}: {error}")))
-}
-
-fn poll_write_all(
-    tcp: &mut TcpStream,
-    cx: &mut Context<'_>,
-    pending: &mut Vec<u8>,
-    pos: &mut usize,
-) -> Poll<io::Result<()>> {
-    while *pos < pending.len() {
-        match ready!(Pin::new(&mut *tcp).poll_write(cx, &pending[*pos..]))? {
-            0 => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
-            n => *pos += n,
-        }
-    }
-    pending.clear();
-    *pos = 0;
-    Poll::Ready(Ok(()))
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ mod proxy;
 mod session;
 mod tls;
 mod trojan;
+mod upstream;
 
 use std::sync::Arc;
 

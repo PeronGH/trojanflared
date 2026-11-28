@@ -128,63 +128,15 @@ pub fn parse_request(
     if cmd != CMD_CONNECT {
         return Err(TrojanError::UnsupportedCommand(cmd));
     }
-    let atyp = buf[cursor + 1];
-    cursor += 2;
+    cursor += 1;
 
-    let target = match atyp {
-        ATYP_IPV4 => {
-            if buf.len() < cursor + 4 + 2 + 2 {
-                return Ok(ParseStatus::Incomplete);
-            }
-            let ip = Ipv4Addr::new(
-                buf[cursor],
-                buf[cursor + 1],
-                buf[cursor + 2],
-                buf[cursor + 3],
-            );
-            cursor += 4;
-            let port = u16::from_be_bytes([buf[cursor], buf[cursor + 1]]);
-            cursor += 2;
-            TargetAddr::Ip(SocketAddr::V4(SocketAddrV4::new(ip, port)))
-        }
-        ATYP_IPV6 => {
-            if buf.len() < cursor + 16 + 2 + 2 {
-                return Ok(ParseStatus::Incomplete);
-            }
-            let mut octets = [0u8; 16];
-            octets.copy_from_slice(&buf[cursor..cursor + 16]);
-            cursor += 16;
-            let port = u16::from_be_bytes([buf[cursor], buf[cursor + 1]]);
-            cursor += 2;
-            TargetAddr::Ip(SocketAddr::V6(SocketAddrV6::new(
-                Ipv6Addr::from(octets),
-                port,
-                0,
-                0,
-            )))
-        }
-        ATYP_DOMAIN => {
-            if buf.len() < cursor + 1 {
-                return Ok(ParseStatus::Incomplete);
-            }
-            let domain_len = buf[cursor] as usize;
-            if domain_len == 0 {
-                return Err(TrojanError::InvalidDomain);
-            }
-            cursor += 1;
-            if buf.len() < cursor + domain_len + 2 + 2 {
-                return Ok(ParseStatus::Incomplete);
-            }
-            let domain = std::str::from_utf8(&buf[cursor..cursor + domain_len])
-                .map_err(|_| TrojanError::InvalidDomain)?
-                .to_string();
-            cursor += domain_len;
-            let port = u16::from_be_bytes([buf[cursor], buf[cursor + 1]]);
-            cursor += 2;
-            TargetAddr::Domain(domain, port)
-        }
-        other => return Err(TrojanError::InvalidAddressType(other)),
+    let Some((target, addr_len)) = parse_addr(&buf[cursor..])? else {
+        return Ok(ParseStatus::Incomplete);
     };
+    cursor += addr_len;
+    if buf.len() < cursor + 2 {
+        return Ok(ParseStatus::Incomplete);
+    }
 
     if buf[cursor..cursor + 2] != CRLF {
         return Err(TrojanError::InvalidCrlf);
@@ -196,6 +148,52 @@ pub fn parse_request(
         target,
         initial_payload,
     }))
+}
+
+/// Parses a Trojan `ATYP | DST.ADDR | DST.PORT` address from the start of `buf`.
+///
+/// Returns the address and its encoded length, or `None` when `buf` ends before the
+/// address does.
+fn parse_addr(buf: &[u8]) -> Result<Option<(TargetAddr, usize)>, TrojanError> {
+    let Some((&atyp, rest)) = buf.split_first() else {
+        return Ok(None);
+    };
+    let (host_len, prefix_len) = match atyp {
+        ATYP_IPV4 => (4, 1),
+        ATYP_IPV6 => (16, 1),
+        ATYP_DOMAIN => match rest.first() {
+            Some(0) => return Err(TrojanError::InvalidDomain),
+            Some(&len) => (usize::from(len), 2),
+            None => return Ok(None),
+        },
+        other => return Err(TrojanError::InvalidAddressType(other)),
+    };
+    let Some(body) = buf.get(prefix_len..prefix_len + host_len + 2) else {
+        return Ok(None);
+    };
+    let (host, port) = body.split_at(host_len);
+    let port = u16::from_be_bytes([port[0], port[1]]);
+    let target = match atyp {
+        ATYP_IPV4 => {
+            let ip = Ipv4Addr::new(host[0], host[1], host[2], host[3]);
+            TargetAddr::Ip(SocketAddr::V4(SocketAddrV4::new(ip, port)))
+        }
+        ATYP_IPV6 => {
+            let mut octets = [0u8; 16];
+            octets.copy_from_slice(host);
+            TargetAddr::Ip(SocketAddr::V6(SocketAddrV6::new(
+                Ipv6Addr::from(octets),
+                port,
+                0,
+                0,
+            )))
+        }
+        _ => {
+            let domain = std::str::from_utf8(host).map_err(|_| TrojanError::InvalidDomain)?;
+            TargetAddr::Domain(domain.to_string(), port)
+        }
+    };
+    Ok(Some((target, prefix_len + host_len + 2)))
 }
 
 fn ct_eq_hash(actual: &[u8], expected: &[u8; HASH_LEN]) -> bool {
