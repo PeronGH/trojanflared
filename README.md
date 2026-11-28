@@ -11,13 +11,14 @@ It embeds [`libcfd`](https://github.com/PeronGH/libcfd) over a single HTTP/2 edg
 3. Download a release binary from [GitHub Releases](https://github.com/PeronGH/trojanflared/releases) (use `trojanflared-linux-mipsel-r3gv2` for MT7621A / R3Gv2 OpenWrt) or build from source with `cargo build --release`.
 
 ```text
-Usage: trojanflared --token <TOKEN> --password <PASSWORD>
+Usage: trojanflared --token <TOKEN> --password <PASSWORD> [--edge-ip-version <VERSION>]
 
 Options:
-  --token <TOKEN>        Cloudflare Tunnel connector token
-  --password <PASSWORD>  Trojan password
-  -V, --version          Show version
-  -h, --help             Show this help message
+  --token <TOKEN>              Cloudflare Tunnel connector token
+  --password <PASSWORD>        Trojan password
+  --edge-ip-version <VERSION>  Edge IP family: auto (race IPv6 and IPv4), 4, or 6 [default: auto]
+  -V, --version                Show version
+  -h, --help                   Show this help message
 ```
 
 Set `RUST_LOG` to a single level (`error`, `warn`, `info`, `debug`, `trace`, or `off`; default: `info`). Use `RUST_LOG=debug` to inspect the negotiated TLS cipher suite. The R3Gv2 build is size-optimized to abort on panic without printing a message.

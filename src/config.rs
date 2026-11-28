@@ -14,6 +14,8 @@ pub struct Config {
     pub token: String,
     /// Precomputed 56-byte lowercase hex SHA-224 hash of the Trojan password.
     pub password_hash: [u8; HASH_LEN],
+    /// Edge IP family restriction (`"4"` or `"6"`); `None` races both families.
+    pub edge_ip_version: Option<String>,
 }
 
 impl fmt::Debug for Config {
@@ -21,6 +23,7 @@ impl fmt::Debug for Config {
         f.debug_struct("Config")
             .field("token", &"<redacted>")
             .field("password_hash", &"<redacted>")
+            .field("edge_ip_version", &self.edge_ip_version)
             .finish()
     }
 }
@@ -37,13 +40,14 @@ pub enum CliAction {
 
 /// Concise CLI usage help text.
 pub const USAGE: &str = "\
-Usage: trojanflared --token <TOKEN> --password <PASSWORD>
+Usage: trojanflared --token <TOKEN> --password <PASSWORD> [--edge-ip-version <VERSION>]
 
 Options:
-  --token <TOKEN>        Cloudflare Tunnel connector token
-  --password <PASSWORD>  Trojan password
-  -V, --version          Show version
-  -h, --help             Show this help message";
+  --token <TOKEN>              Cloudflare Tunnel connector token
+  --password <PASSWORD>        Trojan password
+  --edge-ip-version <VERSION>  Edge IP family: auto (race IPv6 and IPv4), 4, or 6 [default: auto]
+  -V, --version                Show version
+  -h, --help                   Show this help message";
 
 impl Config {
     /// Parses configuration from process CLI arguments.
@@ -57,6 +61,7 @@ impl Config {
     {
         let mut token = None;
         let mut password = None;
+        let mut edge_ip_version = None;
 
         let mut iter = args.into_iter();
         while let Some(arg) = iter.next() {
@@ -65,6 +70,13 @@ impl Config {
                 "-V" | "--version" => return Ok(CliAction::Version),
                 "--token" => token = Some(next_value(&mut iter, "--token")?),
                 "--password" => password = Some(next_value(&mut iter, "--password")?),
+                "--edge-ip-version" => {
+                    edge_ip_version = match next_value(&mut iter, "--edge-ip-version")?.as_str() {
+                        "auto" => None,
+                        version @ ("4" | "6") => Some(version.to_string()),
+                        other => bail!("invalid --edge-ip-version: {other}\n\n{USAGE}"),
+                    };
+                }
                 other => bail!("unknown argument: {other}\n\n{USAGE}"),
             }
         }
@@ -75,6 +87,7 @@ impl Config {
         Ok(CliAction::Run(Self {
             token,
             password_hash: hash_password(&password),
+            edge_ip_version,
         }))
     }
 }
@@ -105,6 +118,29 @@ mod tests {
         let debug = format!("{cfg:?}");
         assert!(!debug.contains("secret-token"));
         assert!(!debug.contains("my-pass"));
+    }
+
+    #[test]
+    fn parses_edge_ip_version_and_rejects_unknown_values() {
+        let parse = |version: &str| {
+            let args = [
+                "--token",
+                "t",
+                "--password",
+                "p",
+                "--edge-ip-version",
+                version,
+            ];
+            Config::parse(args.into_iter().map(String::from))
+        };
+        let version = |action| match action {
+            CliAction::Run(config) => config.edge_ip_version,
+            _ => panic!("expected Run action"),
+        };
+        assert_eq!(version(parse("auto").unwrap()), None);
+        assert_eq!(version(parse("4").unwrap()), Some("4".to_string()));
+        assert_eq!(version(parse("6").unwrap()), Some("6".to_string()));
+        assert!(parse("5").is_err());
     }
 
     #[test]

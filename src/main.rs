@@ -51,6 +51,7 @@ async fn main() -> Result<()> {
 
     let options = EdgeOptions {
         transport: Transport::H2,
+        edge_ip_version: config.edge_ip_version,
         on_connected: Some(Arc::new(|| {
             tracing::info!("registered H2 tunnel connection with Cloudflare edge");
         })),
