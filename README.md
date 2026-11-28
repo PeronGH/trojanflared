@@ -1,8 +1,8 @@
 # trojanflared
 
-A single-binary Rust [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) client with a built-in **Trojan-over-WebSocket** TCP proxy, designed for resource-constrained OpenWrt routers (such as the Xiaomi R3Gv2 / MT7621A with 128 MB RAM and 16 MB flash).
+A single-binary Rust [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) client with a built-in **Trojan-over-WebSocket** TCP and UDP proxy, designed for resource-constrained OpenWrt routers (such as the Xiaomi R3Gv2 / MT7621A with 128 MB RAM and 16 MB flash).
 
-It embeds [`libcfd`](https://github.com/PeronGH/libcfd) over a single HTTP/2 edge connection with `rustls` locked to `TLS13_CHACHA20_POLY1305_SHA256` and `X25519`, and terminates WebSocket framing and Trojan SHA-224 authentication in-process, relaying directly between the edge stream and the target TCP socket without loopback proxying (~1.9 MiB static binary on the R3Gv2, a few MiB of RSS).
+It embeds [`libcfd`](https://github.com/PeronGH/libcfd) over a single HTTP/2 edge connection with `rustls` locked to `TLS13_CHACHA20_POLY1305_SHA256` and `X25519`, and terminates WebSocket framing and Trojan SHA-224 authentication in-process, relaying directly between the edge stream and the target sockets without loopback proxying (~1.9 MiB static binary on the R3Gv2, a few MiB of RSS).
 
 ## Usage
 
@@ -31,7 +31,7 @@ Start `trojanflared`:
 trojanflared --token "<CLOUDFLARE_TUNNEL_TOKEN>" --password "<TROJAN_PASSWORD>"
 ```
 
-Configure a `sing-box` client outbound (standard Trojan-over-WSS TCP, without `max_early_data`):
+Configure a `sing-box` client outbound (standard Trojan-over-WSS, without `max_early_data`). UDP uses Trojan `UDP ASSOCIATE` and needs no extra client settings; an association closes after 60 seconds without packets.
 
 ```json
 {

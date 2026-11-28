@@ -9,10 +9,14 @@ use std::time::Duration;
 use tokio::io::{AsyncRead as _, AsyncWrite as _, ReadBuf};
 use tokio::net::TcpStream;
 
-use crate::trojan::TargetAddr;
+use crate::trojan::{MAX_UDP_PACKET_LEN, TargetAddr};
+use crate::udp::UdpAssociation;
 
 /// Budget for resolving a target and trying every address it resolves to.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Unmasked client bytes buffered for a TCP target before the edge is backpressured.
+const MAX_TCP_PENDING: usize = 16 * 1024;
 
 /// Resolves `target` to candidate addresses, in the order the system resolver returns them.
 async fn resolve(target: &TargetAddr) -> io::Result<Vec<SocketAddr>> {
@@ -24,10 +28,20 @@ async fn resolve(target: &TargetAddr) -> io::Result<Vec<SocketAddr>> {
     }
 }
 
+/// Resolves `target` like [`Upstream::connect`] does, giving up after the dial timeout.
+pub async fn lookup(target: TargetAddr) -> io::Result<Vec<SocketAddr>> {
+    match tokio::time::timeout(DIAL_TIMEOUT, resolve(&target)).await {
+        Ok(resolved) => resolved,
+        Err(elapsed) => Err(elapsed.into()),
+    }
+}
+
 /// The transport a session relays client payload to.
 pub enum Upstream {
     /// A TCP connection to a `CONNECT` target.
     Tcp(TcpStream),
+    /// Datagram sockets serving a `UDP ASSOCIATE` stream.
+    Udp(Box<UdpAssociation>),
 }
 
 impl Upstream {
@@ -59,14 +73,32 @@ impl Upstream {
         Ok(Self::Tcp(stream))
     }
 
-    /// Sends `pending[*pos..]` to the target, emptying the buffer once all of it is sent.
+    /// Opens a UDP association, which relays packets to whatever destinations they name.
+    pub fn associate() -> io::Result<Self> {
+        Ok(Self::Udp(Box::new(UdpAssociation::new()?)))
+    }
+
+    /// How many client bytes may wait in the pending buffer. A UDP association must be
+    /// able to hold one whole packet, since it only sends complete ones.
+    pub fn pending_limit(&self) -> usize {
+        match self {
+            Self::Tcp(_) => MAX_TCP_PENDING,
+            Self::Udp(_) => MAX_UDP_PACKET_LEN,
+        }
+    }
+
+    /// Sends client bytes from `pending[*pos..]`, removing what was sent. TCP empties
+    /// the buffer; UDP sends complete packets and keeps a trailing partial one.
     pub fn poll_send(
         &mut self,
         cx: &mut Context<'_>,
         pending: &mut Vec<u8>,
         pos: &mut usize,
     ) -> Poll<io::Result<()>> {
-        let Self::Tcp(stream) = self;
+        let stream = match self {
+            Self::Tcp(stream) => stream,
+            Self::Udp(association) => return association.poll_send(cx, pending),
+        };
         while *pos < pending.len() {
             match ready!(Pin::new(&mut *stream).poll_write(cx, &pending[*pos..]))? {
                 0 => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
@@ -84,7 +116,10 @@ impl Upstream {
         cx: &mut Context<'_>,
         buffer: &mut [u8],
     ) -> Poll<io::Result<usize>> {
-        let Self::Tcp(stream) = self;
+        let stream = match self {
+            Self::Tcp(stream) => stream,
+            Self::Udp(association) => return association.poll_recv(cx, buffer),
+        };
         let mut read = ReadBuf::new(buffer);
         ready!(Pin::new(stream).poll_read(cx, &mut read))?;
         Poll::Ready(Ok(read.filled().len()))
@@ -92,8 +127,10 @@ impl Upstream {
 
     /// Tells the target that the client will send nothing more.
     pub fn poll_shutdown(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let Self::Tcp(stream) = self;
-        Pin::new(stream).poll_shutdown(cx)
+        match self {
+            Self::Tcp(stream) => Pin::new(stream).poll_shutdown(cx),
+            Self::Udp(_) => Poll::Ready(Ok(())),
+        }
     }
 }
 
@@ -111,7 +148,9 @@ mod tests {
         let target = TargetAddr::Domain("localhost".to_string(), port);
         let (connected, accepted) = tokio::join!(Upstream::connect(target), listener.accept());
 
-        let Upstream::Tcp(stream) = connected.unwrap();
+        let Ok(Upstream::Tcp(stream)) = connected else {
+            panic!("expected a TCP upstream");
+        };
         assert_eq!(stream.peer_addr().unwrap(), listener.local_addr().unwrap());
         accepted.unwrap();
     }

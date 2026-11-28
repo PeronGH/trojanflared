@@ -16,14 +16,12 @@ use crate::frame::{
     FIN, FrameDecoder, MAX_CONTROL_PAYLOAD, OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, invalid,
     push_unmasked,
 };
-use crate::trojan::{HASH_LEN, MAX_HEADER_LEN, ParseStatus, parse_request};
+use crate::trojan::{Command, HASH_LEN, MAX_HEADER_LEN, ParseStatus, parse_request};
 use crate::upstream::Upstream;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Unmasked client bytes buffered for the target before the edge is backpressured.
-const MAX_PENDING: usize = 16 * 1024;
 /// Queued Pong bytes beyond which further Pings go unanswered.
 const MAX_CONTROL_BACKLOG: usize = 1024;
 /// Space reserved in front of relayed data for a 16-bit-length frame header.
@@ -43,8 +41,8 @@ enum Phase {
 
 /// One Trojan-over-WebSocket connection, exposed to the tunnel as a raw byte stream.
 ///
-/// Writes carry client WebSocket bytes: the session authenticates the Trojan `CONNECT`
-/// header, dials the target, and forwards unmasked payload. Reads yield server WebSocket
+/// Writes carry client WebSocket bytes: the session authenticates the Trojan header,
+/// dials the `CONNECT` target or opens a UDP association, and forwards unmasked payload. Reads yield server WebSocket
 /// bytes framing whatever the target sends back.
 pub struct TrojanSession {
     password_hash: [u8; HASH_LEN],
@@ -267,12 +265,18 @@ impl TrojanSession {
                 match parse_request(header, &self.password_hash) {
                     Ok(ParseStatus::Complete(request)) => {
                         tracing::debug!(
+                            command = ?request.command,
                             target = %request.target,
                             initial_len = request.initial_payload.len(),
-                            "dialing target"
+                            "trojan request accepted"
                         );
                         self.pending.extend_from_slice(&request.initial_payload);
-                        self.phase = Phase::Dialing(Box::pin(Upstream::connect(request.target)));
+                        self.phase = match request.command {
+                            Command::Connect => {
+                                Phase::Dialing(Box::pin(Upstream::connect(request.target)))
+                            }
+                            Command::UdpAssociate => Phase::Relay(Upstream::associate()?),
+                        };
                         self.wake();
                     }
                     Ok(ParseStatus::Incomplete) if header.len() >= MAX_HEADER_LEN => {
@@ -283,10 +287,9 @@ impl TrojanSession {
                 }
                 Ok(chunk.len())
             }
-            Phase::Relay(_) => {
-                let n = chunk
-                    .len()
-                    .min(MAX_PENDING.saturating_sub(self.pending.len()));
+            Phase::Relay(upstream) => {
+                let room = upstream.pending_limit().saturating_sub(self.pending.len());
+                let n = chunk.len().min(room);
                 push_unmasked(&mut self.pending, &chunk[..n], self.frame.mask);
                 Ok(n)
             }
@@ -626,6 +629,65 @@ mod tests {
             client.read_exact(&mut echoed[start..]).await.unwrap();
         }
         assert_eq!(echoed, payload);
+        drop(client);
+        server.await.unwrap();
+    }
+
+    fn udp_packet(addr: &[u8], port: u16, payload: &[u8]) -> Vec<u8> {
+        let mut packet = addr.to_vec();
+        packet.extend_from_slice(&port.to_be_bytes());
+        packet.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        packet.extend_from_slice(b"\r\n");
+        packet.extend_from_slice(payload);
+        packet
+    }
+
+    #[tokio::test]
+    async fn relays_udp_packets_to_ip_and_domain_targets() {
+        let echo = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = echo.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut buffer = [0u8; 2048];
+            loop {
+                let (n, peer) = echo.recv_from(&mut buffer).await.unwrap();
+                echo.send_to(&buffer[..n], peer).await.unwrap();
+            }
+        });
+
+        let (mut client, server) = connect().await;
+        let mut stream = hash_password(PASSWORD).to_vec();
+        stream.extend_from_slice(b"\r\n\x03\x01\0\0\0\0\0\0\r\n");
+        // The first frame ends inside the first packet; the second carries the rest of
+        // it and a whole packet addressed by name.
+        let split = stream.len() + 9;
+        stream.extend(udp_packet(b"\x01\x7f\0\0\x01", port, b"by address"));
+        stream.extend(udp_packet(b"\x03\x09127.0.0.1", port, b"by name"));
+        for part in [&stream[..split], &stream[split..]] {
+            client
+                .send(Message::Binary(part.to_vec().into()))
+                .await
+                .unwrap();
+        }
+
+        let mut replies = Vec::new();
+        while replies.len() < 2 {
+            match client.next().await.unwrap().unwrap() {
+                Message::Binary(packet) => replies.push(packet.to_vec()),
+                other => panic!("unexpected ws message: {other:?}"),
+            }
+        }
+        // Each reply is one packet naming the echo server as its source; UDP does not
+        // promise their order.
+        let mut expected = [
+            udp_packet(b"\x01\x7f\0\0\x01", port, b"by address"),
+            udp_packet(b"\x01\x7f\0\0\x01", port, b"by name"),
+        ];
+        replies.sort();
+        expected.sort();
+        assert_eq!(replies, expected);
+
+        client.send(Message::Close(None)).await.unwrap();
+        assert!(matches!(client.next().await, Some(Ok(Message::Close(_)))));
         drop(client);
         server.await.unwrap();
     }
