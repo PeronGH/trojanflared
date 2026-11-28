@@ -298,7 +298,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 [[package]]
 name = "libcfd"
 version = "0.3.0"
-source = "git+https://github.com/PeronGH/libcfd#1742ae611bc6310519d6145cc2e2d7eb25429985"
+source = "git+https://github.com/PeronGH/libcfd#a45faeedfd442cd76366c2827ab244729eacb929"
 dependencies = [
  "base64",
  "bytes",
@@ -324,7 +324,7 @@ dependencies = [
 [[package]]
 name = "libcfd-rpc"
 version = "0.3.0"
-source = "git+https://github.com/PeronGH/libcfd#1742ae611bc6310519d6145cc2e2d7eb25429985"
+source = "git+https://github.com/PeronGH/libcfd#a45faeedfd442cd76366c2827ab244729eacb929"
 dependencies = [
  "capnp",
  "capnpc",
