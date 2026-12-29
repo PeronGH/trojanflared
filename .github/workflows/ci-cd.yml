@@ -108,18 +108,6 @@ jobs:
             ext: ""
             r3gv2: true
 
-          - artifact: trojanflared-darwin-amd64
-            os: macos-latest
-            target: x86_64-apple-darwin
-            toolchain: stable
-            ext: ""
-
-          - artifact: trojanflared-darwin-arm64
-            os: macos-latest
-            target: aarch64-apple-darwin
-            toolchain: stable
-            ext: ""
-
           - artifact: trojanflared-windows-amd64
             os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -242,9 +230,33 @@ jobs:
           path: dist/${{ matrix.artifact }}${{ matrix.ext }}
           if-no-files-found: error
 
+  build-darwin:
+    name: Build trojanflared-darwin
+    needs: version
+    # Cross-compiled because macOS runners are often unavailable.
+    runs-on: ubuntu-latest
+    container: ghcr.io/rust-cross/cargo-zigbuild:0.25.1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build release binaries
+        env:
+          TROJANFLARED_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          cargo zigbuild --release --locked --target x86_64-apple-darwin --target aarch64-apple-darwin
+          mkdir -p dist
+          cp target/x86_64-apple-darwin/release/trojanflared dist/trojanflared-darwin-amd64
+          cp target/aarch64-apple-darwin/release/trojanflared dist/trojanflared-darwin-arm64
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: trojanflared-darwin
+          path: dist/*
+
   release:
     name: Publish GitHub Release
-    needs: [version, build]
+    needs: [version, build, build-darwin]
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts
