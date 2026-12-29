@@ -270,3 +270,9 @@ jobs:
             --target "$GITHUB_SHA" \
             --title "$TAG" \
             --generate-notes
+
+      - name: Update tap
+        uses: PeronGH/homebrew-tap@main
+        with:
+          package: trojanflared
+          deploy-key: ${{ secrets.TAP_DEPLOY_KEY }}
